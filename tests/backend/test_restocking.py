@@ -85,6 +85,17 @@ class TestRestockRecommendationEndpoints:
         assert response.status_code == 400
         assert "detail" in response.json()
 
+    @pytest.mark.parametrize("budget", ["1e9", "1e307", "1.7e308"])
+    def test_huge_budget_clamped_to_max(self, client, budget):
+        """Test that budgets above max_budget are clamped instead of overflowing."""
+        response = client.get(f"/api/restocking/recommendations?budget={budget}")
+        assert response.status_code == 200
+
+        data = response.json()
+        assert data["budget"] == data["max_budget"]
+        assert abs(data["total_cost"] - data["max_budget"]) < 0.01
+        assert abs(data["remaining_budget"]) < 0.01
+
     @pytest.mark.parametrize("budget", ["nan", "inf", "-inf"])
     def test_non_finite_budget_rejected(self, client, budget):
         """Test that NaN and infinite budgets return 400 instead of crashing."""

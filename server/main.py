@@ -1,8 +1,9 @@
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from typing import List, Optional
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import math
+import threading
 from pydantic import BaseModel, Field
 from mock_data import inventory_items, orders, demand_forecasts, backlog_items, spending_summary, monthly_spending, category_spending, recent_transactions, purchase_orders
 
@@ -317,6 +318,7 @@ TREND_PRIORITY = {'increasing': 0, 'stable': 1, 'decreasing': 2}
 
 # Submitted restocking orders live in memory only, like the rest of the app's data
 restocking_orders: List[dict] = []
+restocking_orders_lock = threading.Lock()
 
 
 class RestockRecommendation(BaseModel):
@@ -366,6 +368,11 @@ class RestockOrder(BaseModel):
     lead_time_days: int
 
 
+def to_cents(amount: float) -> int:
+    """Dollars to integer cents, so money math is exact."""
+    return round(amount * 100)
+
+
 def restock_priority(forecast: dict) -> tuple:
     """Growing demand first, then the largest forecast-minus-current gap."""
     gap = forecast['forecasted_demand'] - forecast['current_demand']
@@ -375,18 +382,27 @@ def restock_priority(forecast: dict) -> tuple:
 def build_restock_plan(budget: float) -> dict:
     """Greedily fill the budget in priority order.
 
-    Each item's full need is its forecasted demand for the period. When the
-    remaining budget can't cover an item's full need we buy as many whole units
-    as fit (a partial quantity) and keep going, so cheaper lower-priority items
-    can still use leftover money.
+    Quantity model: each item's full need is its *entire* forecasted demand for
+    the next period ("buy next period's demand"), not the forecast-minus-current
+    gap. The gap is only used to order items within a trend. Most forecast SKUs
+    have no inventory record, so on-hand stock is not subtracted.
+
+    When the remaining budget can't cover an item's full need we buy as many
+    whole units as fit (a partial quantity) and keep going, so cheaper
+    lower-priority items can still use leftover money.
     """
+    max_budget_cents = sum(f['forecasted_demand'] * to_cents(f['unit_cost']) for f in demand_forecasts)
+    # Nothing above max_budget can be spent; clamping first also keeps huge
+    # inputs (e.g. 1e307) from overflowing to inf when converted to cents.
+    budget = min(budget, max_budget_cents / 100)
+
     # Work in integer cents: repeatedly subtracting float dollar amounts drifts
     # (e.g. 4785.4799999 // 18.99 -> 251), which would drop a unit at max budget.
-    remaining_cents = round(budget * 100)
+    remaining_cents = to_cents(budget)
     items = []
     for forecast in sorted(demand_forecasts, key=restock_priority):
         unit_cost = forecast['unit_cost']
-        unit_cents = round(unit_cost * 100)
+        unit_cents = to_cents(unit_cost)
         if unit_cents <= 0:
             continue
         quantity = min(forecast['forecasted_demand'], remaining_cents // unit_cents)
@@ -405,12 +421,12 @@ def build_restock_plan(budget: float) -> dict:
             'quantity': quantity,
             'line_total': line_total,
         })
-    total_cost = round(sum(i['line_total'] for i in items), 2)
+    spent_cents = to_cents(budget) - remaining_cents
     return {
         'budget': budget,
-        'max_budget': round(sum(f['forecasted_demand'] * f['unit_cost'] for f in demand_forecasts), 2),
-        'total_cost': total_cost,
-        'remaining_budget': round(budget - total_cost, 2),
+        'max_budget': max_budget_cents / 100,
+        'total_cost': spent_cents / 100,
+        'remaining_budget': remaining_cents / 100,
         'items': items,
     }
 
@@ -457,22 +473,29 @@ def create_restocking_order(request: CreateRestockOrderRequest):
             'item_name': forecast['item_name'],
             'quantity': item.quantity,
             'unit_cost': forecast['unit_cost'],
-            'line_total': round(item.quantity * forecast['unit_cost'], 2),
+            'line_cents': item.quantity * to_cents(forecast['unit_cost']),
         })
+    total_cents = sum(i['line_cents'] for i in order_items)
+    for i in order_items:
+        i['line_total'] = i.pop('line_cents') / 100
 
-    submitted = datetime.now().replace(microsecond=0)
-    sequence = len(restocking_orders) + 1
-    order = {
-        'id': f"rst-{sequence}",
-        'order_number': f"RST-{submitted.year}-{sequence:04d}",
-        'items': order_items,
-        'total_value': round(sum(i['line_total'] for i in order_items), 2),
-        'status': 'Submitted',
-        'submitted_date': submitted.isoformat(),
-        'expected_delivery': (submitted + timedelta(days=RESTOCK_LEAD_TIME_DAYS)).isoformat(),
-        'lead_time_days': RESTOCK_LEAD_TIME_DAYS,
-    }
-    restocking_orders.append(order)
+    # UTC with an explicit offset so browsers don't reinterpret it as local time
+    submitted = datetime.now(timezone.utc).replace(microsecond=0)
+    # Sync endpoints run in a threadpool: number and append under one lock so
+    # concurrent POSTs can't get the same sequence number.
+    with restocking_orders_lock:
+        sequence = len(restocking_orders) + 1
+        order = {
+            'id': f"rst-{sequence}",
+            'order_number': f"RST-{submitted.year}-{sequence:04d}",
+            'items': order_items,
+            'total_value': total_cents / 100,
+            'status': 'Submitted',
+            'submitted_date': submitted.isoformat(),
+            'expected_delivery': (submitted + timedelta(days=RESTOCK_LEAD_TIME_DAYS)).isoformat(),
+            'lead_time_days': RESTOCK_LEAD_TIME_DAYS,
+        }
+        restocking_orders.append(order)
     return order
 
 

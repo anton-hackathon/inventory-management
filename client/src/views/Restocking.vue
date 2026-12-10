@@ -6,12 +6,12 @@
     </div>
 
     <div v-if="loading" class="loading">{{ t('common.loading') }}</div>
-    <div v-else-if="error && !recommendation" class="error">{{ error }}</div>
+    <div v-else-if="loadFailed" class="error">{{ error }}</div>
     <div v-else>
       <div class="card budget-card">
         <div class="budget-header">
           <label for="budget-slider" class="stat-label">{{ t('restocking.budgetSlider') }}</label>
-          <span class="budget-value">{{ money(budget) }}</span>
+          <span class="budget-value">{{ money(effectiveBudget) }}</span>
         </div>
         <input
           id="budget-slider"
@@ -132,6 +132,9 @@ const loading = ref(true)
 const fetching = ref(false)
 const submitting = ref(false)
 const error = ref(null)
+// Only the initial load replaces the page with an error; refresh failures stay
+// inline so the slider remains usable for a retry.
+const loadFailed = ref(false)
 const budget = ref(0)
 const maxBudget = ref(0)
 const recommendation = ref(null)
@@ -142,6 +145,8 @@ const items = computed(() => (recommendation.value ? recommendation.value.items 
 // The range input only reaches multiples of the step from min, so round the slider
 // max up to the next step; the real max_budget is applied by clamping when fetching.
 const sliderMax = computed(() => Math.ceil(maxBudget.value / BUDGET_STEP) * BUDGET_STEP)
+// What is actually requested and shown: the slider can overshoot max_budget by < one step.
+const effectiveBudget = computed(() => Math.min(budget.value, maxBudget.value))
 
 // Amounts from the API are in USD; formatCurrencyWithDecimals converts for JPY.
 const money = (amount, decimals = 0) =>
@@ -171,8 +176,7 @@ const fetchRecommendations = async () => {
   const myId = ++requestId
   fetching.value = true
   try {
-    const effective = Math.min(budget.value, maxBudget.value)
-    const data = await api.getRestockRecommendations(effective)
+    const data = await api.getRestockRecommendations(effectiveBudget.value)
     if (myId !== requestId) return
     recommendation.value = data
     error.value = null
@@ -225,6 +229,7 @@ onMounted(async () => {
     // Setting budget triggers the watcher, which fetches the default recommendation.
     budget.value = Math.min(DEFAULT_BUDGET, Math.floor(initial.max_budget / BUDGET_STEP) * BUDGET_STEP)
   } catch (err) {
+    loadFailed.value = true
     error.value = t('restocking.loadError')
     console.error('Failed to load recommendations:', err)
   } finally {
