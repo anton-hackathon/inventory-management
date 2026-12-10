@@ -198,6 +198,52 @@ export default {
     allMonths: 'All Months'
   },
 
+  // Restocking
+  restocking: {
+    nav: 'Restocking',
+    title: 'Restocking',
+    description: 'Choose a budget and review recommended restock quantities, prioritized by demand',
+    budget: 'Budget',
+    budgetSlider: 'Restocking budget',
+    totalCost: 'Total Cost',
+    remainingBudget: 'Remaining Budget',
+    itemCount: 'Items',
+    recommendedItems: 'Recommended Items',
+    updating: 'Updating recommendations...',
+    noItems: 'No items fit within this budget. Increase the budget to see recommendations.',
+    table: {
+      sku: 'SKU',
+      name: 'Name',
+      trend: 'Trend',
+      demand: 'Current / Forecast',
+      unitCost: 'Unit Cost',
+      quantity: 'Quantity',
+      lineTotal: 'Line Total'
+    },
+    partial: 'Partial',
+    partialTitle: 'Quantity is below the forecasted demand of {forecast}',
+    placeOrder: 'Place Order',
+    placing: 'Placing order...',
+    loadError: 'Failed to load recommendations',
+    orderError: 'Failed to place order',
+    orderSuccess: 'Order {orderNumber} submitted. Expected delivery: {date}.',
+    viewOrders: 'View Orders',
+    submittedOrders: 'Submitted Orders',
+    submittedEmpty: 'No restocking orders have been submitted yet.',
+    submittedError: 'Failed to load submitted orders',
+    submittedTable: {
+      orderNumber: 'Order Number',
+      submittedDate: 'Submitted',
+      items: 'Items',
+      totalValue: 'Total Value',
+      status: 'Status',
+      expectedDelivery: 'Expected Delivery',
+      leadTime: 'Lead Time'
+    },
+    statusSubmitted: 'Submitted',
+    days: '{count} days'
+  },
+
   // Statuses
   status: {
     delivered: 'Delivered',

@@ -29,6 +29,42 @@
 
       <div class="card">
         <div class="card-header">
+          <h3 class="card-title">{{ t('restocking.submittedOrders') }} ({{ restockOrders.length }})</h3>
+        </div>
+        <div v-if="restockError" class="error">{{ restockError }}</div>
+        <div v-else-if="restockOrders.length === 0" class="empty-state">{{ t('restocking.submittedEmpty') }}</div>
+        <div v-else class="table-container">
+          <table class="orders-table">
+            <thead>
+              <tr>
+                <th class="col-order-number">{{ t('restocking.submittedTable.orderNumber') }}</th>
+                <th class="col-date">{{ t('restocking.submittedTable.submittedDate') }}</th>
+                <th class="col-items">{{ t('restocking.submittedTable.items') }}</th>
+                <th class="col-status">{{ t('restocking.submittedTable.status') }}</th>
+                <th class="col-date">{{ t('restocking.submittedTable.expectedDelivery') }}</th>
+                <th class="col-date">{{ t('restocking.submittedTable.leadTime') }}</th>
+                <th class="col-value">{{ t('restocking.submittedTable.totalValue') }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="order in restockOrders" :key="order.id">
+                <td class="col-order-number"><strong>{{ order.order_number }}</strong></td>
+                <td class="col-date">{{ formatDate(order.submitted_date) }}</td>
+                <td class="col-items">{{ t('orders.itemsCount', { count: order.items.length }) }}</td>
+                <td class="col-status">
+                  <span class="badge info">{{ t('restocking.statusSubmitted') }}</span>
+                </td>
+                <td class="col-date">{{ formatDate(order.expected_delivery) }}</td>
+                <td class="col-date">{{ t('restocking.days', { count: order.lead_time_days }) }}</td>
+                <td class="col-value"><strong>{{ formatMoney(order.total_value) }}</strong></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
           <h3 class="card-title">{{ t('orders.allOrders') }} ({{ orders.length }})</h3>
         </div>
         <div class="table-container">
@@ -83,6 +119,7 @@ import { ref, onMounted, watch, computed } from 'vue'
 import { api } from '../api'
 import { useFilters } from '../composables/useFilters'
 import { useI18n } from '../composables/useI18n'
+import { formatCurrency } from '../utils/currency'
 
 export default {
   name: 'Orders',
@@ -95,6 +132,23 @@ export default {
     const loading = ref(true)
     const error = ref(null)
     const orders = ref([])
+    const restockOrders = ref([])
+    const restockError = ref(null)
+
+    // Restocking orders are independent of the page filters, so load them once
+    // and keep failures from blocking the main orders table.
+    const loadRestockOrders = async () => {
+      try {
+        restockError.value = null
+        restockOrders.value = await api.getRestockOrders()
+      } catch (err) {
+        restockError.value = t('restocking.submittedError')
+        console.error('Failed to load restocking orders:', err)
+      }
+    }
+
+    // Amounts from the API are USD; formatCurrency converts for JPY.
+    const formatMoney = (amount) => formatCurrency(amount, currentCurrency.value)
 
     // Use shared filters
     const {
@@ -153,13 +207,19 @@ export default {
       })
     }
 
-    onMounted(loadOrders)
+    onMounted(() => {
+      loadOrders()
+      loadRestockOrders()
+    })
 
     return {
       t,
       loading,
       error,
       orders,
+      restockOrders,
+      restockError,
+      formatMoney,
       getOrdersByStatus,
       getOrderStatusClass,
       formatDate,
@@ -172,6 +232,13 @@ export default {
 </script>
 
 <style scoped>
+.empty-state {
+  padding: 1.5rem;
+  text-align: center;
+  color: #64748b;
+  font-size: 0.938rem;
+}
+
 /* Fixed table layout to prevent column shifting */
 .orders-table {
   table-layout: fixed;
