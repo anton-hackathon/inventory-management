@@ -1,7 +1,10 @@
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from typing import List, Optional
-from pydantic import BaseModel
+from datetime import datetime, timedelta, timezone
+import math
+import threading
+from pydantic import BaseModel, Field
 from mock_data import inventory_items, orders, demand_forecasts, backlog_items, spending_summary, monthly_spending, category_spending, recent_transactions, purchase_orders
 
 app = FastAPI(title="Factory Inventory Management System")
@@ -87,6 +90,7 @@ class DemandForecast(BaseModel):
     item_name: str
     current_demand: int
     forecasted_demand: int
+    unit_cost: float
     trend: str
     period: str
 
@@ -303,6 +307,197 @@ def get_monthly_trends():
     result = list(months.values())
     result.sort(key=lambda x: x['month'])
     return result
+
+# ---------------------------------------------------------------------------
+# Restocking: budget-based recommendations and submitted restocking orders
+# ---------------------------------------------------------------------------
+
+RESTOCK_LEAD_TIME_DAYS = 14
+# Unknown trend values sort last (rank 3) rather than raising
+TREND_PRIORITY = {'increasing': 0, 'stable': 1, 'decreasing': 2}
+
+# Submitted restocking orders live in memory only, like the rest of the app's data
+restocking_orders: List[dict] = []
+restocking_orders_lock = threading.Lock()
+
+
+class RestockRecommendation(BaseModel):
+    item_sku: str
+    item_name: str
+    trend: str
+    current_demand: int
+    forecasted_demand: int
+    unit_cost: float
+    quantity: int
+    line_total: float
+
+
+class RestockRecommendationResponse(BaseModel):
+    budget: float
+    max_budget: float
+    total_cost: float
+    remaining_budget: float
+    items: List[RestockRecommendation]
+
+
+class RestockOrderItemRequest(BaseModel):
+    item_sku: str
+    quantity: int = Field(gt=0)
+
+
+class CreateRestockOrderRequest(BaseModel):
+    items: List[RestockOrderItemRequest]
+
+
+class RestockOrderItem(BaseModel):
+    item_sku: str
+    item_name: str
+    quantity: int
+    unit_cost: float
+    line_total: float
+
+
+class RestockOrder(BaseModel):
+    id: str
+    order_number: str
+    items: List[RestockOrderItem]
+    total_value: float
+    status: str
+    submitted_date: str
+    expected_delivery: str
+    lead_time_days: int
+
+
+def to_cents(amount: float) -> int:
+    """Dollars to integer cents, so money math is exact."""
+    return round(amount * 100)
+
+
+def restock_priority(forecast: dict) -> tuple:
+    """Growing demand first, then the largest forecast-minus-current gap."""
+    gap = forecast['forecasted_demand'] - forecast['current_demand']
+    return (TREND_PRIORITY.get(forecast['trend'].lower(), 3), -gap)
+
+
+def build_restock_plan(budget: float) -> dict:
+    """Greedily fill the budget in priority order.
+
+    Quantity model: each item's full need is its *entire* forecasted demand for
+    the next period ("buy next period's demand"), not the forecast-minus-current
+    gap. The gap is only used to order items within a trend. Most forecast SKUs
+    have no inventory record, so on-hand stock is not subtracted.
+
+    When the remaining budget can't cover an item's full need we buy as many
+    whole units as fit (a partial quantity) and keep going, so cheaper
+    lower-priority items can still use leftover money.
+    """
+    max_budget_cents = sum(f['forecasted_demand'] * to_cents(f['unit_cost']) for f in demand_forecasts)
+    # Nothing above max_budget can be spent; clamping first also keeps huge
+    # inputs (e.g. 1e307) from overflowing to inf when converted to cents.
+    budget = min(budget, max_budget_cents / 100)
+
+    # Work in integer cents: repeatedly subtracting float dollar amounts drifts
+    # (e.g. 4785.4799999 // 18.99 -> 251), which would drop a unit at max budget.
+    remaining_cents = to_cents(budget)
+    items = []
+    for forecast in sorted(demand_forecasts, key=restock_priority):
+        unit_cost = forecast['unit_cost']
+        unit_cents = to_cents(unit_cost)
+        if unit_cents <= 0:
+            continue
+        quantity = min(forecast['forecasted_demand'], remaining_cents // unit_cents)
+        if quantity <= 0:
+            continue
+        line_cents = quantity * unit_cents
+        remaining_cents -= line_cents
+        line_total = line_cents / 100
+        items.append({
+            'item_sku': forecast['item_sku'],
+            'item_name': forecast['item_name'],
+            'trend': forecast['trend'],
+            'current_demand': forecast['current_demand'],
+            'forecasted_demand': forecast['forecasted_demand'],
+            'unit_cost': unit_cost,
+            'quantity': quantity,
+            'line_total': line_total,
+        })
+    spent_cents = to_cents(budget) - remaining_cents
+    return {
+        'budget': budget,
+        'max_budget': max_budget_cents / 100,
+        'total_cost': spent_cents / 100,
+        'remaining_budget': remaining_cents / 100,
+        'items': items,
+    }
+
+
+@app.get("/api/restocking/recommendations", response_model=RestockRecommendationResponse)
+def get_restock_recommendations(budget: float = 0):
+    """Recommend restock quantities from demand forecasts that fit within a budget"""
+    # FastAPI accepts "nan"/"inf" as floats; both slip past a plain `< 0` check
+    if not math.isfinite(budget) or budget < 0:
+        raise HTTPException(status_code=400, detail="Budget must be a finite, non-negative number")
+    return build_restock_plan(budget)
+
+
+@app.get("/api/restocking/orders", response_model=List[RestockOrder])
+def get_restocking_orders():
+    """Get submitted restocking orders, newest first"""
+    return list(reversed(restocking_orders))
+
+
+@app.post("/api/restocking/orders", response_model=RestockOrder, status_code=201)
+def create_restocking_order(request: CreateRestockOrderRequest):
+    """Submit a restocking order; prices come from the server, never the client"""
+    if not request.items:
+        raise HTTPException(status_code=400, detail="Order must contain at least one item")
+
+    skus = [item.item_sku for item in request.items]
+    if len(skus) != len(set(skus)):
+        raise HTTPException(status_code=400, detail="Each SKU may appear only once per order")
+
+    forecasts_by_sku = {f['item_sku']: f for f in demand_forecasts}
+    order_items = []
+    for item in request.items:
+        forecast = forecasts_by_sku.get(item.item_sku)
+        if not forecast:
+            raise HTTPException(status_code=400, detail=f"Unknown SKU: {item.item_sku}")
+        # Same cap the recommendation applies: never restock beyond the forecast
+        if item.quantity > forecast['forecasted_demand']:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Quantity for {item.item_sku} exceeds forecasted demand of {forecast['forecasted_demand']}",
+            )
+        order_items.append({
+            'item_sku': item.item_sku,
+            'item_name': forecast['item_name'],
+            'quantity': item.quantity,
+            'unit_cost': forecast['unit_cost'],
+            'line_cents': item.quantity * to_cents(forecast['unit_cost']),
+        })
+    total_cents = sum(i['line_cents'] for i in order_items)
+    for i in order_items:
+        i['line_total'] = i.pop('line_cents') / 100
+
+    # UTC with an explicit offset so browsers don't reinterpret it as local time
+    submitted = datetime.now(timezone.utc).replace(microsecond=0)
+    # Sync endpoints run in a threadpool: number and append under one lock so
+    # concurrent POSTs can't get the same sequence number.
+    with restocking_orders_lock:
+        sequence = len(restocking_orders) + 1
+        order = {
+            'id': f"rst-{sequence}",
+            'order_number': f"RST-{submitted.year}-{sequence:04d}",
+            'items': order_items,
+            'total_value': total_cents / 100,
+            'status': 'Submitted',
+            'submitted_date': submitted.isoformat(),
+            'expected_delivery': (submitted + timedelta(days=RESTOCK_LEAD_TIME_DAYS)).isoformat(),
+            'lead_time_days': RESTOCK_LEAD_TIME_DAYS,
+        }
+        restocking_orders.append(order)
+    return order
+
 
 if __name__ == "__main__":
     import uvicorn

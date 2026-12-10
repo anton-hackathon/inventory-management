@@ -198,6 +198,52 @@ export default {
     allMonths: 'すべての月'
   },
 
+  // Restocking
+  restocking: {
+    nav: '補充発注',
+    title: '補充発注',
+    description: '予算を選択し、需要に基づいて優先順位付けされた推奨補充数量を確認します',
+    budget: '予算',
+    budgetSlider: '補充予算',
+    totalCost: '合計コスト',
+    remainingBudget: '残り予算',
+    itemCount: '品目数',
+    recommendedItems: '推奨品目',
+    updating: '推奨内容を更新中...',
+    noItems: 'この予算で補充できる品目はありません。予算を増やしてください。',
+    table: {
+      sku: 'SKU',
+      name: '名称',
+      trend: 'トレンド',
+      demand: '現在 / 予測',
+      unitCost: '単価',
+      quantity: '数量',
+      lineTotal: '小計'
+    },
+    partial: '一部',
+    partialTitle: '数量が予測需要 {forecast} を下回っています',
+    placeOrder: '発注する',
+    placing: '発注中...',
+    loadError: '推奨内容の読み込みに失敗しました',
+    orderError: '発注に失敗しました',
+    orderSuccess: '注文 {orderNumber} を送信しました。配達予定日: {date}。',
+    viewOrders: '注文を見る',
+    submittedOrders: '送信済み注文',
+    submittedEmpty: '送信済みの補充注文はまだありません。',
+    submittedError: '送信済み注文の読み込みに失敗しました',
+    submittedTable: {
+      orderNumber: '注文番号',
+      submittedDate: '送信日',
+      items: '品目',
+      totalValue: '合計金額',
+      status: 'ステータス',
+      expectedDelivery: '配達予定日',
+      leadTime: 'リードタイム'
+    },
+    statusSubmitted: '送信済み',
+    days: '{count}日'
+  },
+
   // Statuses
   status: {
     delivered: '配達済み',
